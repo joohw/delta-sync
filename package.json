@@ -1,6 +1,6 @@
 {
   "name": "delta-sync",
-  "version": "0.1.19",
+  "version": "0.2.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -8,51 +8,46 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "clean": "rimraf dist",
-    "prepublish": "npm run clean && npm run build",
     "test": "vitest",
-    "test:ui": "vitest --ui"
+    "test:ui": "vitest --ui",
+    "prepack": "npm run clean && npm run build",
+    "typecheck": "tsc --noEmit -p tsconfig.check.json"
   },
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     },
     "./adapters/indexeddb": {
-      "import": "./dist/adapters/indexeddb.js",
-      "types": "./dist/adapters/indexeddb.d.ts"
+      "types": "./dist/adapters/indexeddb.d.ts",
+      "import": "./dist/adapters/indexeddb.js"
     },
     "./adapters/memory": {
-      "import": "./dist/adapters/memory.js",
-      "types": "./dist/adapters/memory.d.ts"
+      "types": "./dist/adapters/memory.d.ts",
+      "import": "./dist/adapters/memory.js"
     },
-    "./core/*": {
-      "import": "./dist/core/*.js",
-      "types": "./dist/core/*.d.ts"
+    "./adapters/file": {
+      "types": "./dist/adapters/file.d.ts",
+      "import": "./dist/adapters/file.js"
     }
   },
   "files": [
-    "dist/**/*",
+    "dist",
     "LICENSE",
-    "README.md"
+    "readme.md",
+    "README.zh-CN.md"
   ],
   "keywords": [
-    "database",
+    "yjs",
+    "crdt",
     "sync",
     "offline-first",
-    "delta-sync",
-    "crdt",
-    "conflict-free",
-    "replication",
-    "real-time",
-    "distributed",
     "typescript",
-    "indexeddb",
-    "file-sync",
-    "versioning"
+    "indexeddb"
   ],
   "author": "joo hwang",
-  "license": "ISC",
-  "description": "A lightweight framework for bi-directional database synchronization with automatic version tracking and conflict resolution.",
+  "license": "MIT",
+  "description": "A thin Yjs wrapper for offline storage and bidirectional document sync.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/joohw/delta-sync.git"
@@ -62,19 +57,14 @@
     "url": "https://github.com/joohw/delta-sync/issues"
   },
   "devDependencies": {
-    "@types/crypto-js": "^4.2.2",
     "@types/node": "^22.13.10",
-    "@vitest/coverage-c8": "^0.33.0",
     "@vitest/coverage-v8": "^3.1.1",
     "@vitest/ui": "^3.1.1",
-    "http-server": "^14.1.1",
     "rimraf": "^5.0.5",
-    "tsx": "^4.19.3",
     "typescript": "^5.0.0",
     "vitest": "^3.1.1"
   },
   "dependencies": {
-    "crypto-js": "^4.2.0",
-    "uuid": "^11.1.0"
+    "yjs": "^13.6.33"
   }
 }

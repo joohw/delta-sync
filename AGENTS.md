@@ -1,46 +1,23 @@
-# AGENTS.md — DeltaSync
+# DeltaSync contributor guide
 
-This file orients coding agents and contributors working in this repository.
+DeltaSync is a TypeScript ESM wrapper for Yjs. The native Y.Doc is the document model. Yjs is a required runtime dependency. Keep one merge algorithm and one protocol for all storage adapters.
 
-## What this project is
+## Layout
 
-**DeltaSync** (`delta-sync` on npm) is a lightweight TypeScript library for bi-directional data sync: local and remote `DatabaseAdapter` implementations, versioned records (`_ver`), incremental sync via checkpoints, tombstones for deletes, and optional auto pull/push. The main entry point is `SyncEngine` in `core/SyncEngine.ts`.
+- `index.ts` exposes Yjs as `Y`, document lifecycle, the peer and storage contracts, and browser-safe adapters. Load the Node.js file adapter through `delta-sync/adapters/file`.
+- `core/document.ts` opens one Y.Doc per handle, serializes local saves independently of network rounds and flushes on close. Preserve edits made during I/O and propagate failures to the caller.
+- `core/store.ts` defines SyncPeer and DocumentStore. Exchange Yjs state vectors and binary V1 updates. Equal vectors can hide deletions. Keep the exchange step even when no new structs are missing.
+- `adapters/` implements atomic read, merge and write for memory, IndexedDB and Node files. The transaction callback runs synchronously against the latest snapshot. Resolve only after commit. Never replace a concurrent writer's edits with a stale snapshot.
+- `test/` contains the existing sync, offline persistence and adapter scenarios.
+- `readme.md` and `README.zh-CN.md` describe the same API in English and Chinese. Update both with public behavior changes.
 
-## Repository layout
+## Boundaries
 
-| Path | Role |
-|------|------|
-| `index.ts` | Public exports (`types`, `SyncEngine`, `SyncView`, `option`, `clear`) |
-| `core/types.ts` | `DatabaseAdapter`, sync types, `SyncStatus`, tombstone store name |
-| `core/SyncEngine.ts` | Orchestration: save/delete, `sync` (push then pull, checkpoint), timers |
-| `core/SyncView.ts` | Lightweight view metadata and diffing for sync |
-| `core/sync.ts` | Applying diffs and changes to adapters |
-| `core/option.ts` | `SyncOptions` and defaults |
-| `core/clear.ts` | Tombstone retention / cleanup |
-| `readme.md` | User-facing documentation and API examples |
-| `README.zh-CN.md` | Chinese readme |
-
-`package.json` also declares subpath exports for `./adapters/indexeddb` and `./adapters/memory`; if those paths are absent in a checkout, treat them as optional or not yet present in tree.
+Use strict TypeScript and relative ESM imports ending in .js. Preserve the package's browser-safe entry point. Keep app schema, endpoints, credentials, access policies and scheduling in the host. Avoid duplicate versions, clocks, conflict policies and pending queues. Existing record stores use an incompatible format and must remain untouched.
 
 ## Commands
 
-- **Build**: `npm run build` (TypeScript → `dist/`)
-- **Watch build**: `npm run dev`
-- **Tests**: `npm test` (Vitest)
-- **Clean**: `npm run clean`
-
-## Conventions for changes
-
-- **Language**: TypeScript, `"type": "module"`, `strict` mode. Match existing style in touched files (indentation, quotes, naming).
-- **Public API**: Prefer exporting through `index.ts`; avoid breaking `DatabaseAdapter` contracts documented in `readme.md` (`listStoreItems` ordering, `since`/`before`, `id` + `_ver` on items).
-- **Versions**: `_ver` is managed by the engine; do not encourage manual `_ver` mutation in docs or new APIs unless there is a deliberate exception.
-- **Scope**: Keep edits focused on the requested behavior; avoid unrelated refactors or new docs unless asked.
-- **User docs**: Primary narrative lives in `readme.md` / `README.zh-CN.md`; update those when user-visible behavior changes.
-
-## Quick mental model
-
-1. Adapters implement storage; `SyncEngine` owns scheduling, pending change sets, and coordination with `SyncView` + `sync.ts`.
-2. Deletes propagate via the tombstone store when it is included in `storesToSync`.
-3. Conflict policy is “latest `_ver` wins” unless you introduce a clearly documented alternative.
-
-When in doubt, cross-check behavior against `readme.md` and existing tests before changing sync semantics.
+- Install with `npm ci`.
+- Run `npm run typecheck` to include tests and `npm test -- --run` for Vitest.
+- Run `npm run clean` and `npm run build` to regenerate dist. `npm run dev` watches TypeScript.
+- Run `npm pack` to clean, build and inspect the local distributable.

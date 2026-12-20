@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "index.ts",
+    "core/**/*.ts",
+    "adapters/**/*.ts",
+    "test/**/*.ts",
+    "vite.config.ts"
+  ]
+}

@@ -1,365 +1,112 @@
 # DeltaSync
 
-[![npm version](https://img.shields.io/npm/v/delta-sync.svg)](https://www.npmjs.com/package/delta-sync)
-[![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](https://opensource.org/licenses/ISC)
+[English](./readme.md)
 
-**一个轻量级跨平台数据同步引擎**
+DeltaSync 封装 [Yjs](https://docs.yjs.dev/)，负责文档的本地持久化和按需双向同步。打开文档即可拿到原生 `Y.Doc`。数据结构、并发合并和删除语义都由 Yjs 管理。安装包时会自动安装运行时依赖 `yjs`，也可从 `delta-sync` 导入 `Y` 使用同一份运行时。
 
-DeltaSync 是一个专门为现代应用设计的数据同步框架，它能帮助开发者轻松实现数据的双向同步、离线存储和冲突处理。无论是 Web 应用、移动应用还是桌面应用，DeltaSync 都能提供一致的同步体验。
+## 两台设备离线编辑
 
-## 核心特性
+以下示例使用 ESM。两台设备有各自的本地存储，第三个内存适配器模拟共享端。
 
-- **轻量灵活**: 核心代码不到2000行，依赖极少
-- **适配器模式**: 轻松对接任意数据库系统
-- **版本控制**: 自动跟踪数据变更，使用基于时间戳的版本号
-- **增量同步**: 通过检查点机制仅同步变更数据，大幅提升性能
-- **离线支持**: 完整的离线工作能力，网络恢复后自动同步
-- **类型安全**: 使用 TypeScript 编写，提供完整类型定义
-- **批量处理**: 支持批量数据同步
-- **完整事件**: 提供丰富的同步事件回调
-- **墓碑机制**: 完善的删除追踪机制，支持保留策略
+```js
+import { InMemoryAdapter, openDocument } from 'delta-sync'
 
-## 安装
+const shared = new InMemoryAdapter()
+const a = await openDocument('draft', new InMemoryAdapter())
+const b = await openDocument('draft', new InMemoryAdapter())
 
-```bash
-npm install delta-sync
+const left = a.doc.getText('body')
+const right = b.doc.getText('body')
+left.insert(0, 'Hello')
+await a.sync(shared)
+await b.sync(shared)
+
+left.insert(0, '👋 ')
+right.insert(right.length, '!')
+await a.sync(shared)
+await b.sync(shared)
+await a.sync(shared)
+console.log(left.toString(), right.toString()) // 👋 Hello! 👋 Hello!
+
+await a.close()
+await b.close()
 ```
 
-## 快速开始
+两端先共享一次初始内容，之后各自离线编辑。最后一次 `a.sync(shared)` 让 A 取得 B 上传的感叹号。不要在每台设备上各自插入相同初始正文，Yjs 会将它们视为独立插入。
 
-1. 创建数据库适配器:
+文本用 `doc.getText(name)`，键值用 `doc.getMap(name)`，有序列表用 `doc.getArray(name)`。对同一个 Map 键并发写入普通 JSON 对象时，Yjs 会选定一个值。需要逐字段合并时使用嵌套的 Yjs 共享类型。可用 `doc.transact()` 合并多次编辑。
 
-```typescript
-import { DatabaseAdapter } from 'delta-sync';
+## 生命周期
 
-class MyDatabaseAdapter implements DatabaseAdapter {
-  async readStore<T extends { id: string }>(
-    storeName: string,
-    limit?: number,
-    offset?: number
-  ): Promise<{ items: T[]; hasMore: boolean }> {
-    // 实现数据读取逻辑
-  }
+| 调用 | 行为 |
+| --- | --- |
+| `await openDocument(id, storage)` | 从本地恢复指定 ID 的文档。首次打开为空文档，`doc.guid` 等于 ID。 |
+| `await handle.save()` | 仅保存到本地。写入期间的新编辑会留待下次保存。 |
+| `await handle.sync(peer)` | 先保存本地编辑，再与共享端交换增量，最后保存合并结果。同一文档句柄的同步轮次串行执行。 |
+| `await handle.close()` | 等待已发起的同步结束，保存剩余编辑并销毁文档。存储实例可继续复用。 |
 
-  async listStoreItems(
-    storeName: string,
-    offset?: number,
-    since?: number,
-    before?: number
-  ): Promise<{
-    items: Array<{ id: string; _ver: number; store?: string; deleted?: boolean }>;
-    hasMore?: boolean;
-    offset?: number;
-  }> {
-    // 实现列表项逻辑（用于同步视图）
-  }
+编辑不会自动触发保存或联网。由应用选择保存时机及重连后的同步时机。传输期间产生的新编辑可能需要下一轮同步。本地保存与网络请求独立排队。失败时 Promise 会拒绝，可重试相应操作。关闭时保存失败会保留文档，请先处理错误再重试。请用句柄的 `close()` 管理生命周期，直接调用 `doc.destroy()` 会绕过保存。
 
-  async readBulk<T extends { id: string }>(
-    storeName: string,
-    ids: string[]
-  ): Promise<T[]> {
-    // 实现批量读取逻辑
-  }
+## 存储
 
-  async putBulk<T extends { id: string }>(
-    storeName: string,
-    items: T[]
-  ): Promise<T[]> {
-    // 实现批量写入逻辑
-  }
+每个文档 ID 对应一份 Yjs 二进制快照。写入时在最新快照上合并增量，避免过期副本覆盖并发编辑。存储实例可作本地库，也可实现共享端。内存适配器仅在实例存活期间保存数据。
 
-  async deleteBulk(storeName: string, ids: string[]): Promise<void> {
-    // 实现批量删除逻辑
-  }
+### 浏览器 IndexedDB
 
-  async clearStore(storeName: string): Promise<boolean> {
-    // 实现清空存储逻辑
-  }
-}
+```js
+import { IndexedDBAdapter, openDocument } from 'delta-sync'
+
+const storage = new IndexedDBAdapter({ dbName: 'my-yjs-drafts' })
+const draft = await openDocument('draft', storage)
+draft.doc.getMap('meta').set('title', 'Offline')
+await draft.close()
+
+const reopened = await openDocument('draft', storage)
+console.log(reopened.doc.getMap('meta').get('title')) // Offline
+await reopened.close()
+await storage.close()
 ```
 
-2. 初始化同步引擎:
+默认库名为 `deltaSyncYjs`，对象仓库为 `yjsDocuments`。同一读写事务内完成读取、合并与写回。多个标签页之间没有自动广播。
 
-```typescript
-import { SyncEngine } from 'delta-sync';
+### Node.js 文件
 
-const localAdapter = new MyDatabaseAdapter();
-const cloudAdapter = new MyCloudAdapter();
+```js
+import { openDocument } from 'delta-sync'
+import { FileAdapter } from 'delta-sync/adapters/file'
 
-// 指定需要同步的存储
-const storesToSync = ['notes', 'tasks', 'tombStones'];
-
-const engine = new SyncEngine(localAdapter, storesToSync, {
-  autoSync: {
-    enabled: true,
-    pullInterval: 60000, // 每60秒自动同步
-    pushDebounce: 10000 // 本地更改10秒后推送
-  },
-  onStatusUpdate: (status) => {
-    console.log('同步状态:', status);
-  }
-});
-
-// 初始化引擎
-await engine.initialize();
-
-// 设置云端适配器
-await engine.setCloudAdapter(cloudAdapter);
+const storage = new FileAdapter('./data')
+const draft = await openDocument('draft', storage)
+draft.doc.getMap('meta').set('title', 'First draft')
+await draft.save()
+await draft.close()
 ```
 
-3. 数据操作:
+文件保存在根目录下的 `yjs/` 中，以文档 ID 的摘要命名。使用临时文件和重命名替换快照。同一 Node.js 进程内对同一路径的写入串行执行。多进程或多工作线程共享目录时，请统一由一个写入者处理。
 
-```typescript
-// 保存数据（单个或批量）
-await engine.save('notes', {
-  id: '1',
-  title: '测试笔记',
-  content: '内容...'
-});
+## 接入自己的服务端
 
-// 保存多个项目
-await engine.save('notes', [
-  { id: '1', title: '笔记1', content: '...' },
-  { id: '2', title: '笔记2', content: '...' }
-]);
+客户端实现 `SyncPeer`，把两次调用转发到服务端对应的存储方法。所有向量和更新使用原生 `Uint8Array`。
 
-// 删除数据
-await engine.delete('notes', '1');
-// 或删除多个
-await engine.delete('notes', ['1', '2']);
+1. `getStateVector(id)` 返回共享端当前的 Yjs 状态向量。
+2. `exchange(id, vector, update)` 在最新快照上合并客户端更新，提交成功后返回客户端向量尚缺少的更新。双方使用 Yjs V1 更新编码。仅删除内容时向量可能不变，仍需交换更新。
+
+自定义存储继承 `DocumentStore`，实现 `load(id)` 和 `transact(id, apply)`。在原子事务中将最新快照或 `undefined` 传给 `apply`，若结果含 `snapshot` 则写回，提交后返回 `reply`。传输协议、访问控制、账号隔离和在线通知由宿主负责。本库没有内置网络服务或后台轮询。
+
+<!--
+## 从 0.1.x 迁移
+
+0.2 是破坏性重写。旧版 `SyncEngine`、按记录同步的协议和可选绑定已移除。新库不会自动读取、转换或清理旧记录。先备份并用旧版本导出业务数据，用一个写入者将其一次性写入新的 Yjs 文档，再让其他设备同步。若已有 Yjs 二进制更新，可用 `Y.applyUpdate(handle.doc, bytes)` 恢复并保存。请给新格式使用独立库名或路径，客户端与服务端需使用同一协议。
+-->
+
+## 本地构建
+
+```sh
+npm ci
+npm run typecheck
+npm test -- --run
+npm run build
+npm pack
 ```
 
-## 同步原理
-
-DeltaSync 采用基于版本的增量同步机制:
-
-1. **版本追踪**: 每个数据项都有一个 `_ver` 字段（基于时间戳的版本号）
-
-2. **变更追踪**: 使用 `SyncView` 存储所有数据的最新版本信息，用于快速比对
-
-3. **同步模式**:
-   - **同步 (`sync`)**: 本地与云端各列举元数据 **一次**，用 `getRoundTripDiff` **一次**算出上传与拉取两个 diff，再**先推后拉**；结束时更新 checkpoint
-   - **增量**: `sync()` 默认用内部 `checkpoint` 作为 `since` 做 `listStoreItems`
-   - **全量列举**: 在适配器约定下可对 `sync(stores, 0)` 使用 `since === 0`
-   - **冲突处理**: 采用「最新版本胜出」策略（更高的 `_ver` 获胜）
-
-4. **墓碑机制**: 
-   - 已删除的项目会被追踪在特殊的 `tombStones` 存储中
-   - 墓碑默认保留180天
-   - 确保删除操作在所有设备间正确传播
-
-5. **离线支持**: 
-   - 离线时正常工作
-   - 变更会被缓存，网络恢复后自动同步
-   - 防止重复同步
-
-## 高级功能
-
-### 同步方法
-
-```typescript
-// 同步：每边元数据各扫一次 + getRoundTripDiff 一次，再先推后拉
-await engine.sync();
-
-// 可选：显式 store 与 since（例如适配器约定 since===0 表示全量列举）
-// await engine.sync(['notes', 'decks'], 0);
-```
-
-### 自定义同步选项
-
-```typescript
-engine.updateSyncOptions({
-  maxRetries: 3, // 最大重试次数
-  timeout: 30000, // 超时时间(ms)
-  batchSize: 100, // 批量同步大小
-  maxFileSize: 10485760, // 最大文件大小(10MB)
-  fileChunkSize: 1048576, // 文件分片大小(1MB)
-  autoSync: {
-    enabled: true,
-    pullInterval: 60000, // 拉取间隔(ms)
-    pushDebounce: 10000, // 推送防抖延迟(ms)
-    retryDelay: 3000 // 重试延迟(ms)
-  }
-});
-```
-
-### 同步事件监听
-
-```typescript
-const options = {
-  onStatusUpdate: (status: SyncStatus) => {
-    console.log('同步状态:', status);
-  },
-  onSyncProgress: (progress: { processed: number; total: number }) => {
-    console.log(`进度: ${progress.processed}/${progress.total}`);
-  },
-  onVersionUpdate: (version: number) => {
-    console.log('最新版本已更新到:', version);
-  },
-  onChangePushed: (changes: DataChangeSet) => {
-    console.log('推送变更:', changes);
-  },
-  onChangePulled: (changes: DataChangeSet) => {
-    console.log('拉取变更:', changes);
-  },
-  onPullAvailableCheck: () => {
-    // 返回 true 表示允许拉取
-    return navigator.onLine;
-  },
-  onPushAvailableCheck: () => {
-    // 返回 true 表示允许推送
-    return navigator.onLine;
-  }
-};
-```
-
-### 存储管理
-
-```typescript
-// 清空本地存储
-await engine.clearLocalStores('notes');
-await engine.clearLocalStores(['notes', 'tasks']);
-
-// 清空云端存储
-await engine.clearCloudStores('notes');
-await engine.clearCloudStores(['notes', 'tasks']);
-```
-
-### 自动同步控制
-
-```typescript
-// 启用自动同步
-engine.enableAutoSync(60000); // 60秒间隔
-
-// 禁用自动同步
-engine.dispose(); // 同时清除定时器并重置状态
-```
-
-## 适配器开发
-
-开发自定义适配器需实现 `DatabaseAdapter` 接口:
-
-```typescript
-export interface DatabaseAdapter {
-  readStore<T extends { id: string }>(
-    storeName: string,
-    limit?: number,
-    offset?: number
-  ): Promise<{ items: T[]; hasMore: boolean }>;
-
-  listStoreItems(
-    storeName: string,
-    offset?: number,
-    since?: number,
-    before?: number
-  ): Promise<{
-    items: SyncViewItem[];
-    hasMore?: boolean;
-    offset?: number;
-  }>;
-
-  readBulk<T extends { id: string }>(
-    storeName: string,
-    ids: string[]
-  ): Promise<T[]>;
-
-  putBulk<T extends { id: string }>(
-    storeName: string,
-    items: T[]
-  ): Promise<T[]>;
-
-  deleteBulk(storeName: string, ids: string[]): Promise<void>;
-
-  clearStore(storeName: string): Promise<boolean>;
-}
-```
-
-**重要提示:**
-- `listStoreItems` 应按 `_ver` 降序返回项目，以便高效的基于检查点的增量同步
-- `listStoreItems` 中的 `since` 参数用于增量同步（仅返回 `_ver > since` 的项目）
-- `before` 参数可用于过滤旧的墓碑数据
-- 项目必须包含 `id` 和 `_ver` 字段
-
-## 技术架构
-
-### 核心组件
-
-1. **SyncEngine**: 主同步控制器
-   - 管理同步生命周期
-   - 协调本地和云端操作
-   - 处理自动同步调度
-   - 提供数据操作方法（save, delete）
-
-2. **SyncView**: 用于快速比对的数据视图
-   - 存储轻量级元数据（id、版本、存储、删除标志）
-   - 支持高效的差异计算
-   - 通过检查点支持增量同步
-
-3. **DatabaseAdapter**: 数据库接口
-   - 提供统一的数据访问
-   - 抽象数据库操作
-   - 确保跨平台兼容性
-
-4. **检查点机制**: 
-   - 跟踪每个存储的最新版本
-   - 支持高效的增量同步
-   - 减少大数据集的数据传输
-
-### 同步状态
-
-```typescript
-export enum SyncStatus {
-  REJECTED = -3,  // 推送被可用性检查拒绝
-  ERROR = -2,     // 错误状态
-  OFFLINE = -1,   // 离线状态
-  IDLE = 0,       // 空闲状态
-  UPLOADING = 1,  // 上传进行中
-  DOWNLOADING = 2, // 下载进行中
-  OPERATING = 3,  // 操作进行中（清空存储等）
-  CHECKING = 4,   // 检查云端变更中
-}
-```
-
-### 版本控制
-
-- 每个数据项都有一个 `_ver`（版本）字段
-- 版本号基于时间戳（自纪元以来的毫秒数）
-- 支持冲突检测和解决（最新版本胜出）
-- 版本在保存操作时自动分配
-
-### 数据结构
-
-所有数据项必须包含:
-- `id: string` - 唯一标识符
-- `_ver: number` - 版本号（时间戳）
-
-示例:
-```typescript
-interface Note {
-  id: string;
-  _ver: number; // 由 SyncEngine 自动设置
-  title: string;
-  content: string;
-  // ... 其他字段
-}
-```
-
-## 性能考虑
-
-- **批量处理**: 所有操作都使用批量处理以提高效率
-- **增量同步**: 检查点机制显著减少数据传输
-- **防抖机制**: 本地更改在推送前会进行防抖处理，减少网络调用
-- **内存高效**: SyncView 使用轻量级元数据而非完整数据
-- **懒加载**: 数据在同步操作期间按需加载
-
-## 最佳实践
-
-1. **存储命名**: 如果需要删除追踪，请始终在 `storesToSync` 数组中包含 `'tombStones'`
-2. **初始化**: 使用引擎前始终调用 `engine.initialize()`
-3. **错误处理**: 在适配器中实现适当的错误处理
-4. **版本管理**: 永远不要手动修改 `_ver` 字段 - 让 SyncEngine 处理它
-5. **清理**: 完成后调用 `engine.dispose()` 以清理定时器和资源
-
-## 许可证
-
-ISC
+[MIT 许可证](./LICENSE)
